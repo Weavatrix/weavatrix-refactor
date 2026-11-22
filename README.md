@@ -72,7 +72,9 @@ reference card that is loaded only when needed.
 - Codex: add the `Weavatrix/weavatrix-refactor` marketplace from
   `.agents/plugins`, then add `weavatrix-refactor@weavatrix-refactor`.
 - Claude Code: add the same repository marketplace from `.claude-plugin`, then
-  install `weavatrix-refactor@weavatrix-refactor`.
+  install `weavatrix-refactor@weavatrix-refactor`. Claude Code does not expand
+  Cursor's `${workspaceFolder}`, so its manifest launches the server on
+  `${CLAUDE_PROJECT_DIR}` instead.
 - Grok Build: run `grok plugin marketplace add
   Weavatrix/weavatrix-refactor`, open `/marketplace`, and install it.
 

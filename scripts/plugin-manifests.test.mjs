@@ -50,6 +50,27 @@ test('both MCP manifests launch only the Refactor extension surface', () => {
     }
 })
 
+test('Claude Code launches the Refactor surface on its own project root', () => {
+    // Claude Code expands only environment variables in plugin MCP configs, so the Cursor
+    // variable ${workspaceFolder} in the shared .mcp.json reaches the server literally and every
+    // connect fails with "repository root ${workspaceFolder} is not a directory". Claude Code
+    // loads .mcp.json first and then the manifest's mcpServers; the same server name declared in
+    // the manifest replaces the shared entry.
+    const server = manifests.claude.mcpServers?.['weavatrix-refactor']
+    assert.ok(server, 'the Claude manifest overrides the weavatrix-refactor server')
+    assert.equal(server.type, 'stdio')
+    assert.equal(server.command, 'npx')
+    assert.deepEqual(server.args, [
+        '-y',
+        `weavatrix-refactor@${version}`,
+        'mcp',
+        '${CLAUDE_PROJECT_DIR}',
+        '--profile=refactor',
+    ])
+    assert.equal(server.env.WEAVATRIX_ALLOW_SOURCE_EDITS, '1')
+    assert.ok(!JSON.stringify(manifests.claude).includes('workspaceFolder'))
+})
+
 test('all four client marketplaces resolve the bundled plugin', () => {
     const codex = readJson(root, '.agents/plugins/marketplace.json')
     const cursor = readJson(root, '.cursor-plugin/marketplace.json')

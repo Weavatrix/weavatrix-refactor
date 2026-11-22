@@ -16,5 +16,21 @@
     "refactoring",
     "transactional-edits",
     "rename-symbol"
-  ]
+  ],
+  "mcpServers": {
+    "weavatrix-refactor": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "weavatrix-refactor@1.0.16",
+        "mcp",
+        "${CLAUDE_PROJECT_DIR}",
+        "--profile=refactor"
+      ],
+      "env": {
+        "WEAVATRIX_ALLOW_SOURCE_EDITS": "1"
+      }
+    }
+  }
 }
