@@ -138,6 +138,7 @@ pub(crate) fn serve_with_surface(
     mcport::serve_controlled(Arc::new(server), config).map_err(McpError::Io)
 }
 
+mod lane;
 mod parallel;
 mod routing;
 

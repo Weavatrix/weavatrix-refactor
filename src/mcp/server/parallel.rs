@@ -1,5 +1,6 @@
 //! One lane per repository. Agents share this process and do not share tokens.
 
+use super::lane::{LANE_WAIT, Lane, RunningMark, ensure_engine, lock, wait_for};
 use super::routing;
 use crate::mcp::McpError;
 use crate::mcp::adapters::{ToolCatalog, ToolSurface};
@@ -8,9 +9,8 @@ use blazingly_json::Value;
 use mcport::{ConcurrentToolServer, RequestContext, ServerIdentity, ToolPayload, ToolReply};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use weavatrix_rust::Weavatrix;
 use weavatrix_rust_refactor::operations as refactor;
 
 /// Handler threads for one stdio process.
@@ -19,18 +19,6 @@ pub const IN_FLIGHT: usize = 128;
 pub const QUEUE_DEPTH: usize = 256;
 /// Cold graphs on a large tree can exceed the mcport default of 30 seconds.
 pub const HANDLER_DEADLINE_SECS: u64 = 120;
-
-const LANE_IDLE: Duration = Duration::from_secs(20 * 60);
-
-struct Lane {
-    inner: Mutex<LaneInner>,
-}
-
-struct LaneInner {
-    engine: Option<Weavatrix>,
-    session: refactor::RefactorSession,
-    used: Instant,
-}
 
 /// Concurrent refactor surface. Each repository has its own graph, token store, and rollback.
 pub struct ParallelServer {
@@ -41,6 +29,7 @@ pub struct ParallelServer {
     allow_retarget: bool,
     write_allowed: bool,
     lanes: Mutex<BTreeMap<PathBuf, Arc<Lane>>>,
+    lane_wait: Duration,
 }
 
 impl ParallelServer {
@@ -67,8 +56,8 @@ impl ParallelServer {
         let catalog = ToolCatalog::for_surface(surface).map_err(McpError::Io)?;
         let instructions = match surface {
             ToolSurface::Refactor => {
-                "Refactor extension only: thirteen evidence-backed planning, preview, apply, and \
-                 rollback tools. Use the separate Weavatrix core server for read-only repository \
+                "Refactor extension only: evidence-backed planning, preview, apply, and rollback \
+                 tools. Use the separate Weavatrix core server for read-only repository \
                  intelligence. Writes require an explicit gate and a plan-bound single-use token. \
                  Pass repository to select a child of the launch root. Each repository has its own \
                  graph, confirm token, and rollback."
@@ -98,6 +87,39 @@ impl ParallelServer {
             allow_retarget,
             write_allowed: gate.is_open(),
             lanes: Mutex::new(BTreeMap::new()),
+            lane_wait: LANE_WAIT,
+        })
+    }
+
+    /// The same server with a shorter wait for a busy lane, so a test need not wait minutes.
+    #[cfg(test)]
+    pub(crate) fn with_lane_wait(mut self, wait: Duration) -> Self {
+        self.lane_wait = wait;
+        self
+    }
+
+    /// Holds the launch repository's lane from another thread, as if `tool` had been running
+    /// for `age`, until `release` fires. `ready` fires once the lane is held.
+    #[cfg(test)]
+    pub(crate) fn occupy_launch_lane(
+        &self,
+        tool: &str,
+        age: Duration,
+        ready: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> std::thread::JoinHandle<()> {
+        let lane = self.lane_for(&self.launch);
+        let tool = tool.to_owned();
+        std::thread::spawn(move || {
+            let guard = lock(&lane.inner);
+            lane.mark(Some(super::lane::Running {
+                tool,
+                since: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
+            }));
+            let _ = ready.send(());
+            let _ = release.recv();
+            lane.mark(None);
+            drop(guard);
         })
     }
 
@@ -130,7 +152,13 @@ impl ParallelServer {
 
     fn on_lane(&self, target: &Path, name: &str, arguments: &mut Value) -> Result<Value, String> {
         let lane = self.lane_for(target);
-        let mut inner = lock(&lane.inner);
+        // A call that never returns keeps this mutex forever. Waiting on it without a bound
+        // made every later call on the repository time out too; a bounded wait answers
+        // REPO_BUSY naming the call ahead instead.
+        let Some(mut inner) = wait_for(&lane.inner, self.lane_wait) else {
+            return Ok(stamp_repository(lane.busy(name), target));
+        };
+        let _running = RunningMark::start(&lane, name);
         inner.used = Instant::now();
         // After the lane mutex, so two calls in this process wait their turn. Before the graph
         // refresh, so a reader cannot scan a file another process is writing. The session takes
@@ -153,18 +181,23 @@ impl ParallelServer {
     fn lane_for(&self, target: &Path) -> Arc<Lane> {
         let mut lanes = lock(&self.lanes);
         let now = Instant::now();
-        lanes.retain(|path, lane| path == &self.launch || path == target || !lane_idle(lane, now));
+        lanes.retain(|path, lane| {
+            if let Some(stuck) = lane.wedged(now) {
+                // The stuck thread keeps its own handle; the map forgets the lane so the next
+                // call opens a fresh graph and session instead of waiting on it forever.
+                eprintln!(
+                    "weavatrix-refactor: `{}` has run {}s on {}; replacing the wedged lane",
+                    stuck.tool,
+                    now.saturating_duration_since(stuck.since).as_secs(),
+                    path.display()
+                );
+                return false;
+            }
+            path == &self.launch || path == target || !lane.idle(now)
+        });
         lanes
             .entry(target.to_path_buf())
-            .or_insert_with(|| {
-                Arc::new(Lane {
-                    inner: Mutex::new(LaneInner {
-                        engine: None,
-                        session: refactor::RefactorSession::new(self.write_allowed),
-                        used: Instant::now(),
-                    }),
-                })
-            })
+            .or_insert_with(|| Arc::new(Lane::new(self.write_allowed)))
             .clone()
     }
 
@@ -235,37 +268,4 @@ fn stamp_repository(mut value: Value, target: &Path) -> Value {
         );
     }
     value
-}
-
-fn ensure_engine(inner: &mut LaneInner, target: &Path) -> Result<(), String> {
-    if inner.engine.is_none() {
-        let engine = Weavatrix::open(target).map_err(|error| error.to_string())?;
-        engine.state().warm_communities();
-        inner.engine = Some(engine);
-        return Ok(());
-    }
-    let engine = inner
-        .engine
-        .as_mut()
-        .ok_or_else(|| format!("repository graph is not initialized: {}", target.display()))?;
-    let refreshed = engine
-        .refresh_if_stale()
-        .map_err(|error| format!("repository refresh failed: {error}"))?;
-    if refreshed {
-        engine.state().warm_communities();
-    }
-    Ok(())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A lane another call is using stays. `try_lock` avoids waiting on that call while the map
-/// lock is held, which would stall every other repository.
-fn lane_idle(lane: &Lane, now: Instant) -> bool {
-    let Ok(inner) = lane.inner.try_lock() else {
-        return false;
-    };
-    now.saturating_duration_since(inner.used) >= LANE_IDLE
 }

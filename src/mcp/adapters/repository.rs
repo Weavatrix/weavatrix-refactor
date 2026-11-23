@@ -183,7 +183,11 @@ mod tests {
             blazingly_json::json!({}),
         )
         .expect("verify architecture");
-        assert_eq!(result.get("state").and_then(Value::as_str), Some("PASS"));
+        assert_eq!(
+            result.get("state").and_then(Value::as_str),
+            Some("PASS"),
+            "{result:?}"
+        );
         for bucket in ["new", "existing", "excepted"] {
             assert_eq!(
                 result.get(bucket).and_then(Value::as_array).map(Vec::len),

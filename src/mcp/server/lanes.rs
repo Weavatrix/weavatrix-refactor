@@ -152,6 +152,78 @@ fn a_writer_in_another_thread_makes_a_read_return_repo_busy() {
     let _ = fs::remove_dir_all(&launch);
 }
 
+#[test]
+fn a_call_behind_a_long_running_call_answers_repo_busy_naming_it() {
+    let launch = std::env::temp_dir().join(format!("wvxr-wait-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&launch);
+    rust_file(&launch, "pub fn inside() -> u32 { 1 }\n");
+    let server = ParallelServer::open(&launch, WriteGate::closed(), ToolSurface::Refactor, false)
+        .expect("server")
+        .with_lane_wait(std::time::Duration::from_millis(200));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = server.occupy_launch_lane(
+        "organize_imports",
+        std::time::Duration::from_secs(5),
+        ready_tx,
+        release_rx,
+    );
+    ready_rx.recv().expect("held");
+    let started = std::time::Instant::now();
+    let busy = server.answer(
+        "delete_readiness",
+        blazingly_json::json!({"symbol": "inside"}),
+    );
+    assert_eq!(status_of(&busy), "REPO_BUSY", "{busy:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let ToolReply::Success { value, .. } = &busy else {
+        panic!("REPO_BUSY is a status, not a transport error: {busy:?}");
+    };
+    assert_eq!(
+        value.get("runningTool").and_then(|tool| tool.as_str()),
+        Some("organize_imports")
+    );
+    release_tx.send(()).expect("release");
+    holder.join().expect("holder");
+    let after = server.answer(
+        "delete_readiness",
+        blazingly_json::json!({"symbol": "inside"}),
+    );
+    assert_ne!(status_of(&after), "REPO_BUSY", "{after:?}");
+    let _ = fs::remove_dir_all(&launch);
+}
+
+#[test]
+fn a_call_stuck_past_the_handler_deadline_gets_a_fresh_lane_instead_of_blocking_everyone() {
+    let launch = std::env::temp_dir().join(format!("wvxr-wedge-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&launch);
+    rust_file(&launch, "pub fn inside() -> u32 { 1 }\n");
+    let server = ParallelServer::open(&launch, WriteGate::closed(), ToolSurface::Refactor, false)
+        .expect("server")
+        .with_lane_wait(std::time::Duration::from_millis(200));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let stuck = server.occupy_launch_lane(
+        "organize_imports",
+        std::time::Duration::from_secs(super::HANDLER_DEADLINE_SECS + 60),
+        ready_tx,
+        release_rx,
+    );
+    ready_rx.recv().expect("held");
+    let answered = server.answer(
+        "delete_readiness",
+        blazingly_json::json!({"symbol": "inside"}),
+    );
+    let status = status_of(&answered);
+    assert!(
+        status != "REPO_BUSY" && status != "NO_STATUS",
+        "a wedged lane must be replaced, got {answered:?}"
+    );
+    release_tx.send(()).expect("release");
+    stuck.join().expect("stuck thread");
+    let _ = fs::remove_dir_all(&launch);
+}
+
 fn symbol_id(root: &std::path::Path, prefix: &str) -> String {
     let engine = weavatrix_rust::Weavatrix::open(root).expect("open fixture");
     engine
