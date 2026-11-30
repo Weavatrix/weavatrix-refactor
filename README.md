@@ -40,7 +40,7 @@ An MCP client can start it directly. Prefer an absolute path, or Cursor's
   "mcpServers": {
     "weavatrix-refactor": {
       "command": "npx",
-      "args": ["-y", "weavatrix-refactor@1.0.16", "mcp", "${workspaceFolder}", "--profile=refactor"],
+      "args": ["-y", "weavatrix-refactor@1.0.17", "mcp", "${workspaceFolder}", "--profile=refactor"],
       "env": {"WEAVATRIX_ALLOW_SOURCE_EDITS": "1"}
     }
   }
@@ -60,7 +60,7 @@ needs `--allow-retarget`.
 
 The repository also ships one plugin bundle for Cursor, Codex, Claude Code,
 and Grok Build. The plugin starts the extension-only profile, so it contributes
-the 13 Refactor methods without repeating Weavatrix Core's 43 read-only method
+the 16 Refactor methods without repeating Weavatrix Core's 43 read-only method
 definitions. Install the separate Weavatrix plugin when both surfaces are
 needed.
 
@@ -89,11 +89,11 @@ weavatrix-refactor mcp /absolute/path/to/repository --profile=rename
 
 The `rename` profile keeps `rename_symbol` and `rollback_last_apply`; every
 unrelated graph and refactor tool is absent and cannot be called. Omit the
-option (or use `--profile=refactor`) for all 13 Refactor methods. The narrower
+option (or use `--profile=refactor`) for all 16 Refactor methods. The narrower
 catalog reduces repeated agent context; it does not weaken preview hashes, the
 write gate, the confirmation token, or rollback checks.
 
-When Weavatrix Core is already installed as a separate MCP, expose only the 13
+When Weavatrix Core is already installed as a separate MCP, expose only the 16
 methods that Refactor adds:
 
 ```bash
@@ -167,18 +167,18 @@ unrelated shadow), and must still compile; it scores **12/12**.
 
 ## What is automatic today
 
-The thirteen tools do not all claim the same level of automation:
+The sixteen tools do not all claim the same level of automation:
 
 | Level | Tools | What the agent receives |
 | --- | --- | --- |
 | Complete preview/apply workflow | `rename_symbol`, `rename_related_symbols` | A generated plan and token, then a confirmed write by repeating the same operation |
-| Plan-producing | `change_signature`, `edit_symbol`, `bulk_replace`, `organize_imports`, `move_file`, `move_symbol`, `delete_closure`, `remove_duplicates` | Byte-exact edits or a review plan; use `apply_edit_plan` where an edit-plan envelope is returned |
+| Plan-producing | `change_signature`, `edit_symbol`, `bulk_replace`, `organize_imports`, `move_file`, `move_symbol`, `delete_closure`, `remove_duplicates`, `extract_duplicate`, `extract_window`, `share_method_body` | Byte-exact edits or a review plan; use `apply_edit_plan` where an edit-plan envelope is returned |
 | Advisory | `delete_readiness` | A deletion verdict. A private unused symbol can be `safe: true`. The verdict stays `REVIEW_REQUIRED` and nothing is written |
 | Safety infrastructure | `apply_edit_plan`, `rollback_last_apply` | Verification/application of an edit-plan envelope and drift-safe restoration |
 
 Refactor uses the Rust Weavatrix graph internally for evidence but never
 exports Core methods. Install the separate Weavatrix plugin for read-only
-repository intelligence. The Refactor MCP owns exactly its 13 extension
+repository intelligence. The Refactor MCP owns exactly its 16 extension
 methods; `--profile=rename` is an optional narrower two-method workflow.
 
 ## Safety model and exact limits
@@ -200,7 +200,7 @@ conservative than a language server and must not be read as a claim of full comp
 
 ## MCP methods
 
-The default profile exposes these thirteen methods. `--profile=rename` keeps only
+The default profile exposes these sixteen methods. `--profile=rename` keeps only
 `rename_symbol` and `rollback_last_apply`. A planning method returns an edit plan.
 `apply_edit_plan` is the write for every plan except the two rename methods, which
 apply themselves when `mode` is `"apply"`.
@@ -288,6 +288,48 @@ deletion; a result that does not parse is left in `kept`. More than 200
 deletions returns `BLOCKED`. Completeness stays `PARTIAL`. Apply the plan with
 `apply_edit_plan`.
 
+### `extract_duplicate`
+
+Plans extraction of an exact duplicate Rust function that is still used. The
+declaration text, including the name, must match byte for byte. The first copy
+the others can reach stays, widened to `pub(crate)` when it is narrower, and
+every other used copy becomes a `use` of it that keeps that copy's visibility
+and `cfg` lines, so its callers resolve without call-site edits. A copy in
+another crate or under another `cfg`, an exported copy, a copy bound by an
+attribute such as `#[test]`, and a copy whose body would mean something else in
+the kept copy's module stay in `kept`. Unused copies stay for
+`remove_duplicates`; identical methods stay for `share_method_body`. Pass
+`symbol` to limit the plan to that function; its copies kept for want of proof
+return `UNPROVEN`. More than 200 replaced copies returns `BLOCKED`. A body that
+calls a method keeps the plan `PARTIAL` with `TRAIT_IMPORTS_MATCHED_BY_NAME`.
+Apply the plan with `apply_edit_plan`.
+
+### `extract_window`
+
+Plans one helper function for a repeated straight-line run of statements inside
+Rust functions or methods. The window is at least four lines, never a whole
+body or the tail expression, and every outside binding it reads has a written
+type. Copies under different `cfg` attributes stay separate. Each outside
+binding is passed by value, `&`, or `&mut` as its later uses require, and a
+value later code reads is returned. Control flow, a free-function call, a macro
+statement, `self`, and a name only the enclosing function can see keep the
+window. The helper is appended to the first copy's file that every other copy
+can reach. Pass `symbol` to limit the plan to windows inside that function or
+method; a window kept for want of proof then returns `UNPROVEN`. More than 200
+windows returns `BLOCKED`. Apply the plan with `apply_edit_plan`.
+
+### `share_method_body`
+
+Plans one shared helper for methods on different types whose bodies are the
+same bytes. Both methods stay as wrappers that pass the fields the body reads,
+in the order they appear: a `Copy` field by value, any other field as `&self.f`
+or `&mut self.f` when the body only calls methods on it. The body must be an
+expression over fields; a local, a bare `self`, or a call on `self` keeps the
+family. Field and return types must resolve to the same item in every copy, and
+the methods must compile under the same `cfg`. Same-type copies stay with
+`remove_duplicates`. More than 200 methods returns `BLOCKED`. Apply the plan
+with `apply_edit_plan`.
+
 ### `delete_readiness`
 
 Reports whether anything still depends on a symbol. It writes nothing. A private
@@ -358,7 +400,7 @@ See the [full methodology, all language medians, raw-result links, and limitatio
 
 ## Contract
 
-The 13 Refactor tool names, schemas, and result states are frozen in
+The 16 Refactor tool names, schemas, and result states are frozen in
 [`contract/refactor-tools.v1.json`](contract/refactor-tools.v1.json). All refactor operations are
 native Rust; the host uses the read-only
 [`weavatrix-rust`](https://github.com/Weavatrix/weavatrix-rust) engine

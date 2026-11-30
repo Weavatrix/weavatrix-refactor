@@ -15,6 +15,9 @@ not duplicated here.
 
 - [`edit_symbol`](tools/edit_symbol.md) — symbol-range replacement or insertion. The result is parsed before the plan is returned.
 - [`remove_duplicates`](tools/remove_duplicates.md) — plan deletion of exact duplicate functions or methods. One copy stays. It does not write.
+- [`extract_duplicate`](tools/extract_duplicate.md) — plan extraction of a used exact duplicate Rust function. One copy stays and the other used copies become a `use` of it. Unused copies stay with `remove_duplicates`. It does not write.
+- [`extract_window`](tools/extract_window.md) — plan one helper for a repeated straight-line statement window of four or more lines inside Rust functions or methods. Each copy becomes a call. It does not write.
+- [`share_method_body`](tools/share_method_body.md) — plan one shared helper for identical method bodies on different Rust types. Both methods stay as wrappers. Same-type copies stay with `remove_duplicates`. It does not write.
 - [`change_signature`](tools/change_signature.md) — add or remove a parameter in any indexed language. A missed call is edited only when the name is unique. The result stays `PARTIAL`.
 - [`bulk_replace`](tools/bulk_replace.md) — two-stage replacement of indexed code. Comments and strings only when `include_trivia` is true. An unknown extension still skips comments, quotes, and a leading `#`.
 - [`organize_imports`](tools/organize_imports.md) — removes an unused named binding in Rust, Python, Go, Java, C#, C++, and Kotlin. Star imports, headers, namespaces, and unrecognised syntax stay.

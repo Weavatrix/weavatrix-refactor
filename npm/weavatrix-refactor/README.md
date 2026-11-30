@@ -1,6 +1,6 @@
 # weavatrix-refactor
 
-Transactional refactoring MCP extension for coding agents: 13 evidence-backed
+Transactional refactoring MCP extension for coding agents: 16 evidence-backed
 plan/apply tools, hash-bound previews, crash-recoverable writes, and rollback.
 It uses the Rust Weavatrix graph internally without exporting Core methods.
 
@@ -15,7 +15,7 @@ npx -y weavatrix-refactor mcp /absolute/path/to/repository --profile=rename
 ```
 
 That profile exposes only `rename_symbol` and `rollback_last_apply`. The default
-`--profile=refactor` surface exposes all 13 Refactor methods.
+`--profile=refactor` surface exposes all 16 Refactor methods.
 
 One process serves many calls at once. Pass `repository` to select a child of
 the launch root. Each child has its own graph, confirm token, and rollback, and
@@ -23,7 +23,7 @@ a token from one child does not apply to another. A path outside the launch
 root needs `--allow-retarget`.
 
 When a separate Weavatrix Core server already supplies the 43 read-only tools,
-load only the 13 Refactor extensions:
+load only the 16 Refactor extensions:
 
 ```bash
 npx -y weavatrix-refactor mcp /absolute/path/to/repository --profile=refactor
@@ -71,6 +71,25 @@ source, including the name, is the same bytes. One copy stays. A copy that is
 still used, exported, or able to load code dynamically stays. Pass `symbol` to
 limit the plan to that declaration. Completeness stays `PARTIAL`. Apply the
 plan with `apply_edit_plan`.
+
+`extract_duplicate` plans extraction of a used exact duplicate Rust function.
+The first copy the others can reach stays, and every other used copy becomes a
+`use` of it, so its callers resolve without call-site edits. A copy in another
+crate or `cfg`, an exported copy, and a copy whose body would mean something
+else there stay in `kept`. Unused copies stay for `remove_duplicates`. Apply
+the plan with `apply_edit_plan`.
+
+`extract_window` plans one helper for a repeated straight-line statement window
+of at least four lines inside Rust functions or methods. Every outside binding
+it reads needs a written type and is passed by value, `&`, or `&mut` as its
+later uses require. Control flow, `self`, and copies under different `cfg`
+attributes keep the window. Apply the plan with `apply_edit_plan`.
+
+`share_method_body` plans one shared helper for identical method bodies on
+different types. Both methods stay as wrappers that pass the fields the body
+reads. Field and return types must resolve to the same item in every copy.
+Same-type copies stay with `remove_duplicates`. Apply the plan with
+`apply_edit_plan`.
 
 `bulk_replace` plans a literal or regex replacement of indexed code. Comments
 and strings are included only with `include_trivia`. An unknown extension still
